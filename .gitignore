@@ -1,0 +1,25 @@
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Vector database persistence & backups
+backend/chroma_db/
+backend/chroma_db_backup*/
+
+# Personal knowledge base documents (private personal data)
+knowledge-base/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
