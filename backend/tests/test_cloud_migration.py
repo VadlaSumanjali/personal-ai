@@ -73,6 +73,11 @@ def _api_settings(**overrides) -> Settings:
         embedding_dimensions=768,
         embedding_timeout_seconds=30,
         rag_max_distance=0.43,
+        cors_origins=(
+            "http://localhost:5173",
+            "https://personal-ai-frontend-d3j8.onrender.com",
+        ),
+        cors_origin_regex=r"^https://[a-zA-Z0-9-]+\.onrender\.com$",
     )
     defaults.update(overrides)
     return Settings(**defaults)
@@ -142,6 +147,37 @@ class ApiOnlyMigrationTests(unittest.TestCase):
         self.assertEqual(timings["retrieval_count"], 0)
         self.assertIn("general knowledge", msgs[0]["content"].lower())
         self.assertNotIn("do not refuse", msgs[0]["content"].lower())
+
+    def test_cors_allows_render_frontend_and_blocks_unknown_origin(self):
+        client = TestClient(app)
+        render_origin = "https://personal-ai-frontend-d3j8.onrender.com"
+
+        preflight = client.options(
+            "/api/knowledge-base/status",
+            headers={
+                "Origin": render_origin,
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        self.assertEqual(preflight.status_code, 200)
+        self.assertEqual(preflight.headers.get("access-control-allow-origin"), render_origin)
+
+        with (
+            patch("main.verify_embedding_connection", return_value={"ok": True, "status": "connected", "dimensions": 768, "message": "Verified (768 dims)"}),
+            patch("main.verify_chat_connection", return_value={"ok": True, "status": "connected", "message": "Connected"}),
+        ):
+            health_resp = client.get("/api/health", headers={"Origin": render_origin})
+        self.assertEqual(health_resp.status_code, 200)
+        self.assertEqual(health_resp.headers.get("access-control-allow-origin"), render_origin)
+
+        evil_preflight = client.options(
+            "/api/knowledge-base/status",
+            headers={
+                "Origin": "https://evil.example.com",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        self.assertIsNone(evil_preflight.headers.get("access-control-allow-origin"))
 
     def test_legacy_collection_and_backup_preserved(self):
         backup_dir = BACKEND_DIR / "chroma_db_backup_embeddinggemma_768"

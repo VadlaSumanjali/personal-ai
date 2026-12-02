@@ -85,6 +85,8 @@ class Settings:
     embedding_dimensions: int | None
     embedding_timeout_seconds: int
     rag_max_distance: float
+    cors_origins: tuple[str, ...]
+    cors_origin_regex: str | None
 
     @property
     def active_llm_api_key(self) -> str:
@@ -187,6 +189,24 @@ def _build_settings() -> Settings:
         except ValueError:
             embedding_dimensions = None
 
+    default_cors = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
+        "https://personal-ai-frontend-d3j8.onrender.com",
+    ]
+    extra_cors = [
+        origin.strip().rstrip("/")
+        for origin in os.getenv("CORS_ORIGINS", "").split(",")
+        if origin.strip()
+    ]
+    merged_cors = tuple(dict.fromkeys([*default_cors, *extra_cors]))
+    cors_origin_regex = os.getenv(
+        "CORS_ORIGIN_REGEX",
+        r"^https://[a-zA-Z0-9-]+\.onrender\.com$",
+    ).strip() or None
+
     return Settings(
         llm_provider=llm_provider,
         llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
@@ -206,6 +226,8 @@ def _build_settings() -> Settings:
         embedding_dimensions=embedding_dimensions,
         embedding_timeout_seconds=_env_int("EMBEDDING_TIMEOUT_SECONDS", 30, min_value=5),
         rag_max_distance=_env_float("RAG_MAX_DISTANCE", 0.43, min_value=0.05, max_value=2.0),
+        cors_origins=merged_cors,
+        cors_origin_regex=cors_origin_regex,
     )
 
 
