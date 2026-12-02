@@ -66,6 +66,7 @@ def _api_settings(**overrides) -> Settings:
         llm_temperature=0.2,
         llm_top_p=0.9,
         llm_timeout_seconds=60,
+        llm_fallback_models=("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"),
         embedding_provider="gemini",
         embedding_api_key="test-embed-secret-never-leak",
         embedding_api_base_url="https://generativelanguage.googleapis.com/v1beta",
@@ -127,10 +128,26 @@ class ApiOnlyMigrationTests(unittest.TestCase):
         self.assertIn("402", status["message"])
 
     def test_gemini_chat_provider_reuses_embedding_key_when_llm_key_unset(self):
-        cfg = _api_settings(llm_provider="gemini", llm_api_key="")
+        cfg = _api_settings(llm_provider="gemini", llm_model="gemini-flash-lite-latest", llm_api_key="")
         self.assertEqual(cfg.active_llm_api_key, "test-embed-secret-never-leak")
-        self.assertEqual(cfg.active_llm_model, "gemini-3.1-flash-lite")
+        self.assertEqual(cfg.active_llm_model, "gemini-flash-lite-latest")
         self.assertEqual(cfg.active_llm_provider_label, "Google Gemini API")
+
+    def test_transient_503_falls_back_to_secondary_gemini_model(self):
+        cfg = _api_settings(llm_provider="gemini", llm_model="gemini-flash-lite-latest")
+        resp_503 = _FakeStreamResponse([], status_code=503, json_body={"error": {"message": "High demand"}})
+        resp_200 = _FakeStreamResponse(
+            ['data: {"choices":[{"delta":{"content":"Hi!"}}]}', "data: [DONE]"],
+            status_code=200,
+        )
+        with (
+            patch("services.llm_service.get_settings", return_value=cfg),
+            patch.object(llm_service._http_session, "post", side_effect=[resp_503, resp_200]) as mock_post,
+        ):
+            stream, _sources, timings = llm_service.open_llm_stream([ChatMessage(role="user", content="Hi")])
+        self.assertIs(stream, resp_200)
+        self.assertEqual(mock_post.call_count, 2)
+        self.assertEqual(timings["model"], "gemini-3.5-flash-lite")
 
     def test_hybrid_rag_prompt_allows_general_ai_when_no_relevant_chunks(self):
         cfg = _api_settings(llm_provider="gemini", rag_max_distance=0.43)

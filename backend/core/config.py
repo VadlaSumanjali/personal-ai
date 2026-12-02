@@ -78,6 +78,7 @@ class Settings:
     llm_temperature: float
     llm_top_p: float
     llm_timeout_seconds: int
+    llm_fallback_models: tuple[str, ...]
     embedding_provider: str
     embedding_api_key: str
     embedding_api_base_url: str
@@ -109,6 +110,13 @@ class Settings:
         if self.llm_provider == "ollama_cloud":
             return self.ollama_cloud_model
         return self.llm_model
+
+    @property
+    def candidate_llm_models(self) -> tuple[str, ...]:
+        primary = self.active_llm_model
+        if self.llm_provider == "ollama_cloud":
+            return (primary,)
+        return tuple(dict.fromkeys([primary, *self.llm_fallback_models]))
 
     @property
     def active_llm_provider_label(self) -> str:
@@ -157,12 +165,22 @@ def _build_settings() -> Settings:
         else "https://api.openai.com/v1"
     )
     default_llm_model = (
-        "gemini-3.1-flash-lite"
+        "gemini-flash-lite-latest"
         if llm_provider == "gemini"
         else "gpt-oss:20b"
         if llm_provider == "ollama_cloud"
         else "gpt-4o-mini"
     )
+    default_fallbacks = (
+        ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+        if llm_provider == "gemini"
+        else []
+    )
+    raw_fallbacks = os.getenv("LLM_FALLBACK_MODELS")
+    if raw_fallbacks is not None:
+        fallback_models = tuple(m.strip() for m in raw_fallbacks.split(",") if m.strip())
+    else:
+        fallback_models = tuple(default_fallbacks)
 
     embedding_provider = os.getenv("EMBEDDING_PROVIDER", "gemini").strip().lower()
     if embedding_provider not in {"gemini", "openai_compatible"}:
@@ -219,6 +237,7 @@ def _build_settings() -> Settings:
         llm_temperature=_env_float("LLM_TEMPERATURE", 0.2, min_value=0.0, max_value=2.0),
         llm_top_p=_env_float("LLM_TOP_P", 0.9, min_value=0.05, max_value=1.0),
         llm_timeout_seconds=_env_int("LLM_TIMEOUT_SECONDS", 60, min_value=5),
+        llm_fallback_models=fallback_models,
         embedding_provider=embedding_provider,
         embedding_api_key=os.getenv("EMBEDDING_API_KEY", "").strip(),
         embedding_api_base_url=os.getenv("EMBEDDING_API_BASE_URL", default_embed_base).strip().rstrip("/"),

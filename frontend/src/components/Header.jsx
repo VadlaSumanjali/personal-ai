@@ -49,7 +49,7 @@ export function Header({
   isLoading,
 }) {
   const badge = getHealthBadge(health, healthError)
-  const modelLabel = health?.model || 'gemini-3.1-flash-lite'
+  const modelLabel = health?.model || 'gemini-flash-lite-latest'
   const providerLabel = health?.provider_label || 'Google Gemini API'
 
   const headerTitle =

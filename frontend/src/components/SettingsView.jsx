@@ -79,7 +79,7 @@ export function SettingsView({
             <div className="settings-row">
               <dt>Chat LLM API</dt>
               <dd>
-                <code>{healthStatus.model || 'gemini-3.1-flash-lite'}</code>
+                <code>{healthStatus.model || 'gemini-flash-lite-latest'}</code>
                 <span className="dd-meta">
                   via {healthStatus.providerLabel || 'Google Gemini API'} ·{' '}
                   {healthStatus.chatOk ? 'Connected' : healthStatus.chatStatus || 'Unavailable'}

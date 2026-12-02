@@ -444,73 +444,87 @@ def open_llm_stream(
         "Authorization": f"Bearer {settings.active_llm_api_key}",
         "Content-Type": "application/json",
     }
-    payload = {
-        "model": settings.active_llm_model,
-        "messages": llm_messages,
-        "stream": True,
-        "max_tokens": settings.llm_max_tokens,
-        "temperature": settings.llm_temperature,
-        "top_p": settings.llm_top_p,
-        "stream_options": {"include_usage": True},
-    }
 
-    logger.info(
-        "[CHAT_LLM] %s generation started (model=%s)",
-        provider_label,
-        settings.active_llm_model,
-    )
+    last_err: LLMServiceError | None = None
+    candidates = settings.candidate_llm_models
 
-    try:
-        resp = _http_session.post(
-            url,
-            json=payload,
-            headers=headers,
-            stream=True,
-            timeout=(CONNECT_TIMEOUT_SECONDS, settings.llm_timeout_seconds),
-        )
-        if not resp.ok:
+    for idx, model_name in enumerate(candidates):
+        payload = {
+            "model": model_name,
+            "messages": llm_messages,
+            "stream": True,
+            "max_tokens": settings.llm_max_tokens,
+            "temperature": settings.llm_temperature,
+            "top_p": settings.llm_top_p,
+            "stream_options": {"include_usage": True},
+        }
+        logger.info("[CHAT_LLM] %s generation started (model=%s)", provider_label, model_name)
+
+        try:
+            resp = _http_session.post(
+                url,
+                json=payload,
+                headers=headers,
+                stream=True,
+                timeout=(CONNECT_TIMEOUT_SECONDS, settings.llm_timeout_seconds),
+            )
+            if resp.ok:
+                timings["model"] = model_name
+                _set_chat_validation_cache(
+                    settings,
+                    {"ok": True, "status": "connected", "message": "Connected"},
+                )
+                return resp, retrieved_sources, timings
+
             err = _map_cloud_http_error(resp, provider_label)
             resp.close()
-            _set_chat_validation_cache(
-                settings,
-                {
-                    "ok": False,
-                    "status": _status_label_from_code(err.status_code),
-                    "message": err.message,
-                },
+            last_err = err
+            if err.status_code in (400, 401, 402, 429) or idx == len(candidates) - 1:
+                _set_chat_validation_cache(
+                    settings,
+                    {
+                        "ok": False,
+                        "status": _status_label_from_code(err.status_code),
+                        "message": err.message,
+                    },
+                )
+                raise err
+            logger.warning(
+                "[CHAT_LLM] Model '%s' failed with HTTP %s; trying fallback model",
+                model_name,
+                err.status_code,
             )
-            raise err
-        _set_chat_validation_cache(
-            settings,
-            {"ok": True, "status": "connected", "message": "Connected"},
-        )
-        return resp, retrieved_sources, timings
-    except LLMServiceError:
-        raise
-    except requests.ConnectionError as exc:
-        logger.warning("[CHAT_LLM] Connection error reaching %s", provider_label)
-        err = LLMServiceError(
-            f"Could not reach {provider_label}. Check your internet connection.",
-            status_code=503,
-        )
-        _set_chat_validation_cache(settings, {"ok": False, "status": "unreachable", "message": err.message})
-        raise err from exc
-    except requests.Timeout as exc:
-        logger.warning("[CHAT_LLM] Timed out waiting for %s", provider_label)
-        err = LLMServiceError(
-            f"Timed out waiting for {provider_label} response.",
-            status_code=504,
-        )
-        _set_chat_validation_cache(settings, {"ok": False, "status": "unreachable", "message": err.message})
-        raise err from exc
-    except requests.RequestException as exc:
-        logger.warning("[CHAT_LLM] Unexpected request failure calling %s: %s", provider_label, type(exc).__name__)
-        err = LLMServiceError(
-            f"Unexpected error communicating with {provider_label}.",
-            status_code=502,
-        )
-        _set_chat_validation_cache(settings, {"ok": False, "status": "error", "message": err.message})
-        raise err from exc
+        except LLMServiceError:
+            raise
+        except requests.ConnectionError as exc:
+            logger.warning("[CHAT_LLM] Connection error reaching %s (model=%s)", provider_label, model_name)
+            last_err = LLMServiceError(
+                f"Could not reach {provider_label}. Check your internet connection.",
+                status_code=503,
+            )
+            if idx == len(candidates) - 1:
+                _set_chat_validation_cache(settings, {"ok": False, "status": "unreachable", "message": last_err.message})
+                raise last_err from exc
+        except requests.Timeout as exc:
+            logger.warning("[CHAT_LLM] Timed out waiting for %s (model=%s)", provider_label, model_name)
+            last_err = LLMServiceError(
+                f"Timed out waiting for {provider_label} response.",
+                status_code=504,
+            )
+            if idx == len(candidates) - 1:
+                _set_chat_validation_cache(settings, {"ok": False, "status": "unreachable", "message": last_err.message})
+                raise last_err from exc
+        except requests.RequestException as exc:
+            logger.warning("[CHAT_LLM] Unexpected request failure calling %s: %s", provider_label, type(exc).__name__)
+            last_err = LLMServiceError(
+                f"Unexpected error communicating with {provider_label}.",
+                status_code=502,
+            )
+            _set_chat_validation_cache(settings, {"ok": False, "status": "error", "message": last_err.message})
+            raise last_err from exc
+
+    assert last_err is not None
+    raise last_err
 
 
 def verify_chat_connection(force: bool = False) -> dict[str, object]:
@@ -542,51 +556,56 @@ def verify_chat_connection(force: bool = False) -> dict[str, object]:
                 return dict(_cached_chat_validation)
 
     url = f"{settings.active_llm_base_url}/chat/completions"
-    try:
-        resp = _http_session.post(
-            url,
-            json={
-                "model": settings.active_llm_model,
-                "messages": [{"role": "user", "content": "hi"}],
-                "max_tokens": 5,
-                "stream": False,
-            },
-            headers={
-                "Authorization": f"Bearer {settings.active_llm_api_key}",
-                "Content-Type": "application/json",
-            },
-            timeout=(CONNECT_TIMEOUT_SECONDS, min(15, settings.llm_timeout_seconds)),
-        )
-        if not resp.ok:
+    candidates = settings.candidate_llm_models
+    last_result: dict[str, object] = {"ok": False, "status": "error", "message": f"{provider_label} probe failed."}
+
+    for idx, model_name in enumerate(candidates):
+        try:
+            resp = _http_session.post(
+                url,
+                json={
+                    "model": model_name,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "max_tokens": 5,
+                    "stream": False,
+                },
+                headers={
+                    "Authorization": f"Bearer {settings.active_llm_api_key}",
+                    "Content-Type": "application/json",
+                },
+                timeout=(CONNECT_TIMEOUT_SECONDS, min(12, settings.llm_timeout_seconds)),
+            )
+            if resp.ok:
+                resp.close()
+                logger.info("[CHAT_LLM] %s chat connectivity verified (model=%s)", provider_label, model_name)
+                result = {"ok": True, "status": "connected", "message": "Connected"}
+                _set_chat_validation_cache(settings, result)
+                return result
+
             err = _map_cloud_http_error(resp, provider_label)
             resp.close()
-            result = {
+            last_result = {
                 "ok": False,
                 "status": _status_label_from_code(err.status_code),
                 "message": err.message,
             }
-            _set_chat_validation_cache(settings, result)
-            return result
-        resp.close()
-        logger.info("[CHAT_LLM] %s chat connectivity verified (model=%s)", provider_label, settings.active_llm_model)
-        result = {"ok": True, "status": "connected", "message": "Connected"}
-        _set_chat_validation_cache(settings, result)
-        return result
-    except requests.ConnectionError:
-        logger.warning("[CHAT_LLM] Connection error probing %s", provider_label)
-        result = {"ok": False, "status": "unreachable", "message": f"Could not reach {provider_label}."}
-        _set_chat_validation_cache(settings, result)
-        return result
-    except requests.Timeout:
-        logger.warning("[CHAT_LLM] Timed out probing %s", provider_label)
-        result = {"ok": False, "status": "unreachable", "message": f"Timed out reaching {provider_label}."}
-        _set_chat_validation_cache(settings, result)
-        return result
-    except requests.RequestException as exc:
-        logger.warning("[CHAT_LLM] Unexpected error probing %s: %s", provider_label, type(exc).__name__)
-        result = {"ok": False, "status": "error", "message": f"Unexpected error reaching {provider_label}."}
-        _set_chat_validation_cache(settings, result)
-        return result
+            if err.status_code in (400, 401, 402, 429) or idx == len(candidates) - 1:
+                _set_chat_validation_cache(settings, last_result)
+                return last_result
+        except requests.ConnectionError:
+            logger.warning("[CHAT_LLM] Connection error probing %s (model=%s)", provider_label, model_name)
+            last_result = {"ok": False, "status": "unreachable", "message": f"Could not reach {provider_label}."}
+        except requests.Timeout:
+            logger.warning("[CHAT_LLM] Timed out probing %s (model=%s)", provider_label, model_name)
+            last_result = {"ok": False, "status": "unreachable", "message": f"Timed out reaching {provider_label}."}
+        except requests.RequestException as exc:
+            logger.warning("[CHAT_LLM] Unexpected error probing %s: %s", provider_label, type(exc).__name__)
+            last_result = {"ok": False, "status": "error", "message": f"Unexpected error reaching {provider_label}."}
+            _set_chat_validation_cache(settings, last_result)
+            return last_result
+
+    _set_chat_validation_cache(settings, last_result)
+    return last_result
 
 
 def _build_done_payload(
